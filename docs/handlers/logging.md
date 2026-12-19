@@ -49,6 +49,8 @@ The default is `"INFO"`.
 
 `logging.basicConfig()` never replaces handlers that already exist. If you configure logging yourself before creating the server, your configuration wins.
 
+To stop the server from configuring logging, pass `log_level=None`. It skips `logging.basicConfig()`, and over HTTP `run()` skips uvicorn's logging setup too. Log messages from the SDK and uvicorn then go to the handlers you configure, whether you do that before or after creating the server.
+
 You also don't need a `try`/`except` in every handler just to record failures. When a tool or resource function raises, the SDK logs it for you. **[Handling errors](../servers/handling-errors.md#any-other-exception)** explains what gets logged and at which level.
 
 ## Try it
@@ -78,6 +80,45 @@ went to standard error: the terminal, not the wire.
 * `logger = logging.getLogger(__name__)` at module level, `logger.info(...)` in the tool. That's the whole pattern.
 * Log output never reaches the model. Only the value you `return` does.
 * Standard error is yours; stdout belongs to the protocol. The SDK diverts flushed stray stdout to stderr while serving, but an unflushed `print()` can still drain onto the wire at exit, and diverted lines arrive unlabeled; use `logging`, whose handler flushes every record.
-* `MCPServer(..., log_level="DEBUG")` sets the level, and a logging configuration you made first is left alone.
+* `MCPServer(..., log_level="DEBUG")` sets the level, and a logging configuration you made first is left alone. `log_level=None` configures nothing.
 
 Telling connected clients that something on your server changed (the tool list, a resource) is **[Subscriptions](subscriptions.md)**.
+
+## Logging from a notebook or Jupyter kernel
+
+MCP stdio servers reserve **stdout** for the JSON-RPC stream and write logs to
+**stderr**. In a terminal the stderr stream is attached to the TTY, so
+`logging.basicConfig(level=logging.INFO)` is enough. In a notebook the kernel
+captures stderr into the cell output area, and a child MCP server's stderr is
+not necessarily forwarded to that area at all — which is why "no logs show up"
+is usually a transport issue, not a logging-level issue.
+
+To make a server's logs visible in a notebook:
+
+```python
+import logging
+import sys
+
+logger = logging.getLogger("mcp_server")
+handler = logging.StreamHandler(sys.stderr)
+handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+logger.addHandler(handler)
+logger.setLevel(logging.INFO)
+logger.propagate = False
+```
+
+* **Never** use `print()` or `logging.StreamHandler(sys.stdout)` in a stdio
+  server: writing to stdout corrupts the newline-delimited JSON-RPC framing.
+* Attach the handler explicitly instead of relying on `basicConfig()`. A
+  notebook kernel has usually already configured the root logger, and
+  `basicConfig()` is a no-op in that case.
+* `propagate = False` avoids duplicate lines when the root logger has its own
+  notebook handler.
+* If the server runs as a **child process**, make sure the client does not
+  discard the child's stderr pipe; otherwise the handler above has nowhere to
+  write. This is the failure mode that looks like "Jupyter swallows logs".
+
+For protocol-level notifications through `Context`, see
+[Deprecated features](../deprecated.md) — the logging capability was
+deprecated in the 2026-07-28 revision of the spec and is not the recommended
+way to get logs into a notebook.
